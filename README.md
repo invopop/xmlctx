@@ -95,8 +95,25 @@ err := decoder.Decode(&user)
 - Catch-all for unmatched attributes (`,any,attr` tag)
 - XMLName field for recording element name and namespace
 - Custom unmarshaling via `xml.Unmarshaler` interface
+- Custom unmarshaling with the namespace declarations in scope via `ScopeUnmarshaler` (see below)
 - Custom attribute unmarshaling via `xml.UnmarshalerAttr` interface
 - Text unmarshaling via `encoding.TextUnmarshaler` interface
+
+## Namespaces in scope
+
+`xml.Unmarshaler` gets only the element's own start tag, so it cannot tell which prefixes an ancestor declared. A type that keeps its inner XML to read later, apart from the document, needs them: the inner XML may use a prefix declared on the root.
+
+Implement `ScopeUnmarshaler` instead, and the decoder passes the declarations in scope at the element, by prefix, with `""` for the default namespace:
+
+```go
+func (c *Content) UnmarshalXMLScope(d *xml.Decoder, start xml.StartElement, scope map[string]string) error {
+    // scope includes the declarations of start and of every ancestor; an
+    // inner declaration replaces an outer one of the same prefix
+    …
+}
+```
+
+The map is the caller's to keep or change. A type that implements both interfaces gets `UnmarshalXMLScope` from this decoder and `UnmarshalXML` from `encoding/xml`.
 
 ## Examples
 
