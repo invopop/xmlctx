@@ -3,6 +3,7 @@ package xmlctx_test
 import (
 	"encoding/xml"
 	"maps"
+	"strings"
 	"testing"
 
 	"github.com/invopop/xmlctx"
@@ -116,6 +117,94 @@ func assertScope(t *testing.T, got, want map[string]string) {
 	if !maps.Equal(got, want) {
 		t.Errorf("scope = %v, want %v", got, want)
 	}
+}
+
+// skipper implements ScopeUnmarshaler and ignores its scope.
+type skipper struct{}
+
+func (*skipper) UnmarshalXMLScope(d *xml.Decoder, _ xml.StartElement, _ map[string]string) error {
+	return d.Skip()
+}
+
+// TestScopeCopiedOnlyWhereRead checks that a namespace declaration makes the
+// decoder copy the scope only for a value that reads it: a struct, whose
+// fields get it, or a ScopeUnmarshaler, which gets one map whether or not its
+// element declares anything. It counts the allocations a document takes with
+// a declaration on each repeated element, less those without, and less what
+// encoding/xml takes to parse the declarations.
+func TestScopeCopiedOnlyWhereRead(t *testing.T) {
+	const n = 20
+	ns := xmlctx.WithNamespaces(map[string]string{"a": "urn:a"})
+	doc := func(elem string) string {
+		return `<doc xmlns:a="urn:a">` + strings.Repeat(elem, n) + `</doc>`
+	}
+	decoded := func(plain, declared string, newV func() any) float64 {
+		run := func(data string) float64 {
+			return testing.AllocsPerRun(10, func() {
+				if err := xmlctx.Unmarshal([]byte(data), newV(), ns); err != nil {
+					t.Fatal(err)
+				}
+			})
+		}
+		return run(doc(declared)) - run(doc(plain))
+	}
+	parsed := func(plain, declared string) float64 {
+		run := func(data string) float64 {
+			return testing.AllocsPerRun(10, func() {
+				d := xml.NewDecoder(strings.NewReader(data))
+				for {
+					if _, err := d.Token(); err != nil {
+						return
+					}
+				}
+			})
+		}
+		return run(doc(declared)) - run(doc(plain))
+	}
+
+	t.Run("string", func(t *testing.T) {
+		plain, declared := `<a:v>x</a:v>`, `<a:v xmlns:a="urn:a">x</a:v>`
+		got := decoded(plain, declared, func() any {
+			return new(struct {
+				V []string `xml:"a:v"`
+			})
+		})
+		if want := parsed(plain, declared); got > want {
+			t.Errorf("declarations took %v more allocations, want at most %v for parsing them", got, want)
+		}
+	})
+
+	t.Run("ScopeUnmarshaler", func(t *testing.T) {
+		plain, declared := `<a:s/>`, `<a:s xmlns:a="urn:a"/>`
+		got := decoded(plain, declared, func() any {
+			return new(struct {
+				S []skipper `xml:"a:s"`
+			})
+		})
+		if want := parsed(plain, declared); got > want {
+			t.Errorf("declarations took %v more allocations, want at most %v for parsing them", got, want)
+		}
+	})
+
+	t.Run("pointer to struct", func(t *testing.T) {
+		type item struct {
+			V string `xml:"a:v"`
+		}
+		plain, declared := `<a:item><a:v>x</a:v></a:item>`, `<a:item xmlns:a="urn:a"><a:v>x</a:v></a:item>`
+		pointers := decoded(plain, declared, func() any {
+			return new(struct {
+				Items []*item `xml:"a:item"`
+			})
+		})
+		values := decoded(plain, declared, func() any {
+			return new(struct {
+				Items []item `xml:"a:item"`
+			})
+		})
+		if pointers != values {
+			t.Errorf("declarations took %v more allocations behind a pointer, %v without", pointers, values)
+		}
+	})
 }
 
 type scribbler struct{}

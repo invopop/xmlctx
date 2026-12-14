@@ -151,20 +151,21 @@ func (d *Decoder) Decode(v any) error {
 	}
 }
 
-// decodeElement decodes an XML element into a reflect.Value
+// decodeElement decodes an XML element into a reflect.Value. parent is the
+// scope of the element's parent. The element's own declarations are added
+// only where the scope is read, for a ScopeUnmarshaler and a struct, so that
+// a pointer or slice around the value, or a value that reads no scope, does
+// not copy it.
 func (d *Decoder) decodeElement(decoder *xml.Decoder, v reflect.Value, start xml.StartElement, parent map[string]string) error {
 	// xml.Decoder has already resolved start.Name.Space to the full URI
 	// start.Name.Local contains the local name without prefix
-	scope := withDeclarations(parent, start.Attr)
 
 	// Check if the type implements xml.Unmarshaler
 	if v.CanAddr() {
 		pv := v.Addr()
 		if pv.CanInterface() {
 			if u, ok := pv.Interface().(ScopeUnmarshaler); ok {
-				own := make(map[string]string, len(scope))
-				maps.Copy(own, scope)
-				return u.UnmarshalXMLScope(decoder, start, own)
+				return u.UnmarshalXMLScope(decoder, start, newScope(parent, start.Attr))
 			}
 			if u, ok := pv.Interface().(xml.Unmarshaler); ok {
 				// Use custom unmarshaler
@@ -214,7 +215,7 @@ func (d *Decoder) decodeElement(decoder *xml.Decoder, v reflect.Value, start xml
 		// Decode into the element the pointer points to
 		return d.decodeElement(decoder, v.Elem(), start, parent)
 	case reflect.Struct:
-		return d.decodeStruct(decoder, v, start, scope)
+		return d.decodeStruct(decoder, v, start, withDeclarations(parent, start.Attr))
 	case reflect.String:
 		return d.decodeString(decoder, v)
 	case reflect.Bool:
@@ -1023,26 +1024,39 @@ func (d *Decoder) decodeUint(decoder *xml.Decoder, v reflect.Value) error {
 	return nil
 }
 
+// withDeclarations returns the scope inside an element with the attributes
+// attrs, whose parent has the scope parent. When attrs declare nothing it
+// returns parent itself, so the result must not be changed.
 func withDeclarations(parent map[string]string, attrs []xml.Attr) map[string]string {
-	var scope map[string]string
 	for _, a := range attrs {
-		var prefix string
-		switch {
-		case a.Name.Space == "xmlns":
-			prefix = a.Name.Local
-		case a.Name.Space == "" && a.Name.Local == "xmlns":
-			prefix = ""
-		default:
-			continue
+		if _, ok := declaredPrefix(a); ok {
+			return newScope(parent, attrs)
 		}
-		if scope == nil {
-			scope = make(map[string]string, len(parent)+1)
-			maps.Copy(scope, parent)
-		}
-		scope[prefix] = a.Value
 	}
-	if scope == nil {
-		return parent
+	return parent
+}
+
+// newScope returns a new map with the declarations of parent and those among
+// attrs, which replace any of parent's with the same prefix.
+func newScope(parent map[string]string, attrs []xml.Attr) map[string]string {
+	scope := make(map[string]string, len(parent)+1)
+	maps.Copy(scope, parent)
+	for _, a := range attrs {
+		if prefix, ok := declaredPrefix(a); ok {
+			scope[prefix] = a.Value
+		}
 	}
 	return scope
+}
+
+// declaredPrefix reports the prefix that the attribute a declares a namespace
+// for, with "" for the default namespace, and whether a is a declaration.
+func declaredPrefix(a xml.Attr) (string, bool) {
+	switch {
+	case a.Name.Space == "xmlns":
+		return a.Name.Local, true
+	case a.Name.Space == "" && a.Name.Local == "xmlns":
+		return "", true
+	}
+	return "", false
 }
