@@ -33,6 +33,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
+	"maps"
 	"reflect"
 	"strconv"
 	"strings"
@@ -44,10 +45,6 @@ type Decoder struct {
 	namespaces    map[string]string
 	encoding      string
 	charsetReader func(charset string, input io.Reader) (io.Reader, error)
-
-	// open holds the attributes of each element being decoded, outermost
-	// first, to work out the namespace declarations in scope.
-	open [][]xml.Attr
 }
 
 // ScopeUnmarshaler is implemented by types that need the namespace
@@ -149,24 +146,25 @@ func (d *Decoder) Decode(v any) error {
 		}
 
 		if start, ok := tok.(xml.StartElement); ok {
-			return d.decodeElement(d.decoder, rv.Elem(), start)
+			return d.decodeElement(d.decoder, rv.Elem(), start, nil)
 		}
 	}
 }
 
 // decodeElement decodes an XML element into a reflect.Value
-func (d *Decoder) decodeElement(decoder *xml.Decoder, v reflect.Value, start xml.StartElement) error {
+func (d *Decoder) decodeElement(decoder *xml.Decoder, v reflect.Value, start xml.StartElement, parent map[string]string) error {
 	// xml.Decoder has already resolved start.Name.Space to the full URI
 	// start.Name.Local contains the local name without prefix
-	d.enter(start)
-	defer d.leave()
+	scope := withDeclarations(parent, start.Attr)
 
 	// Check if the type implements xml.Unmarshaler
 	if v.CanAddr() {
 		pv := v.Addr()
 		if pv.CanInterface() {
 			if u, ok := pv.Interface().(ScopeUnmarshaler); ok {
-				return u.UnmarshalXMLScope(decoder, start, d.scope())
+				own := make(map[string]string, len(scope))
+				maps.Copy(own, scope)
+				return u.UnmarshalXMLScope(decoder, start, own)
 			}
 			if u, ok := pv.Interface().(xml.Unmarshaler); ok {
 				// Use custom unmarshaler
@@ -214,9 +212,9 @@ func (d *Decoder) decodeElement(decoder *xml.Decoder, v reflect.Value, start xml
 			v.Set(reflect.New(v.Type().Elem()))
 		}
 		// Decode into the element the pointer points to
-		return d.decodeElement(decoder, v.Elem(), start)
+		return d.decodeElement(decoder, v.Elem(), start, parent)
 	case reflect.Struct:
-		return d.decodeStruct(decoder, v, start)
+		return d.decodeStruct(decoder, v, start, scope)
 	case reflect.String:
 		return d.decodeString(decoder, v)
 	case reflect.Bool:
@@ -229,7 +227,7 @@ func (d *Decoder) decodeElement(decoder *xml.Decoder, v reflect.Value, start xml
 		// For slices, create a new element and decode into it
 		elemType := v.Type().Elem()
 		elem := reflect.New(elemType).Elem()
-		if err := d.decodeElement(decoder, elem, start); err != nil {
+		if err := d.decodeElement(decoder, elem, start, parent); err != nil {
 			return err
 		}
 		v.Set(reflect.Append(v, elem))
@@ -296,7 +294,7 @@ func (d *Decoder) findAllPathFieldsWithPrefix(v reflect.Value, start xml.StartEl
 }
 
 // decodeMultiplePathFields decodes multiple fields that share the same parent path element
-func (d *Decoder) decodeMultiplePathFields(decoder *xml.Decoder, pathFields []pathFieldInfo) error {
+func (d *Decoder) decodeMultiplePathFields(decoder *xml.Decoder, pathFields []pathFieldInfo, scope map[string]string) error {
 	// Track which fields have been decoded
 	foundFields := make([]bool, len(pathFields))
 
@@ -337,7 +335,7 @@ func (d *Decoder) decodeMultiplePathFields(decoder *xml.Decoder, pathFields []pa
 					matchedAny = true
 					if len(pathSegments) == 2 {
 						// This is the final segment - decode into the field
-						if err := d.decodeElement(decoder, pf.field, t); err != nil {
+						if err := d.decodeElement(decoder, pf.field, t, scope); err != nil {
 							return err
 						}
 						foundFields[i] = true
@@ -355,10 +353,7 @@ func (d *Decoder) decodeMultiplePathFields(decoder *xml.Decoder, pathFields []pa
 
 			// If we have fields with deeper paths, recursively process them
 			if len(matchingFields) > 0 {
-				d.enter(t)
-				err := d.decodeMultiplePathFields(decoder, matchingFields)
-				d.leave()
-				if err != nil {
+				if err := d.decodeMultiplePathFields(decoder, matchingFields, withDeclarations(scope, t.Attr)); err != nil {
 					return err
 				}
 				// Mark all matching fields as found
@@ -382,7 +377,7 @@ func (d *Decoder) decodeMultiplePathFields(decoder *xml.Decoder, pathFields []pa
 }
 
 // decodeStruct decodes an XML element into a struct
-func (d *Decoder) decodeStruct(decoder *xml.Decoder, v reflect.Value, start xml.StartElement) error {
+func (d *Decoder) decodeStruct(decoder *xml.Decoder, v reflect.Value, start xml.StartElement, scope map[string]string) error {
 	// First, set XMLName field if present
 	if err := d.setXMLName(v, start); err != nil {
 		return err
@@ -469,10 +464,7 @@ func (d *Decoder) decodeStruct(decoder *xml.Decoder, v reflect.Value, start xml.
 
 			if len(pathFields) > 0 {
 				// Decode all path fields from within this element
-				d.enter(tok)
-				err := d.decodeMultiplePathFields(decoder, pathFields)
-				d.leave()
-				if err != nil {
+				if err := d.decodeMultiplePathFields(decoder, pathFields, withDeclarations(scope, tok.Attr)); err != nil {
 					return err
 				}
 				continue
@@ -484,7 +476,7 @@ func (d *Decoder) decodeStruct(decoder *xml.Decoder, v reflect.Value, start xml.
 				// Element doesn't match any field
 				// Try to decode into ,any field if present
 				if anyField.IsValid() {
-					if err := d.decodeAnyElement(decoder, anyField, tok); err != nil {
+					if err := d.decodeAnyElement(decoder, anyField, tok, scope); err != nil {
 						return err
 					}
 					continue
@@ -498,7 +490,7 @@ func (d *Decoder) decodeStruct(decoder *xml.Decoder, v reflect.Value, start xml.
 
 			// Decode into the field normally
 			// Note: path fields are already handled above by findAllPathFieldsWithPrefix
-			if err := d.decodeElement(decoder, field, tok); err != nil {
+			if err := d.decodeElement(decoder, field, tok, scope); err != nil {
 				return err
 			}
 
@@ -637,7 +629,7 @@ func (d *Decoder) setXMLName(v reflect.Value, start xml.StartElement) error {
 }
 
 // decodeAnyElement decodes an unmatched element into the ,any field
-func (d *Decoder) decodeAnyElement(decoder *xml.Decoder, v reflect.Value, start xml.StartElement) error {
+func (d *Decoder) decodeAnyElement(decoder *xml.Decoder, v reflect.Value, start xml.StartElement, parent map[string]string) error {
 	// For ,any fields, we typically store them as interface{} or in a slice
 	// We'll decode it generically as a map or skip it for now
 	// The standard library uses xml.Token slices, but for simplicity we'll decode to a generic struct
@@ -649,7 +641,7 @@ func (d *Decoder) decodeAnyElement(decoder *xml.Decoder, v reflect.Value, start 
 		elem := reflect.New(elemType).Elem()
 
 		// Try to decode into the element
-		if err := d.decodeElement(decoder, elem, start); err != nil {
+		if err := d.decodeElement(decoder, elem, start, parent); err != nil {
 			// If decoding fails, just skip this element
 			return decoder.Skip()
 		}
@@ -670,7 +662,7 @@ func (d *Decoder) decodeAnyElement(decoder *xml.Decoder, v reflect.Value, start 
 			targetVal = v.Elem()
 		}
 
-		return d.decodeElement(decoder, targetVal, start)
+		return d.decodeElement(decoder, targetVal, start, parent)
 	}
 
 	// If we can't set it, just skip the element
@@ -1031,29 +1023,26 @@ func (d *Decoder) decodeUint(decoder *xml.Decoder, v reflect.Value) error {
 	return nil
 }
 
-// enter records the attributes of an element whose content is being decoded.
-func (d *Decoder) enter(start xml.StartElement) {
-	d.open = append(d.open, start.Attr)
-}
-
-// leave forgets the element entered last.
-func (d *Decoder) leave() {
-	d.open = d.open[:len(d.open)-1]
-}
-
-// scope returns the namespace declarations in scope at the element entered
-// last, by prefix, with "" for the default namespace.
-func (d *Decoder) scope() map[string]string {
-	ns := make(map[string]string)
-	for _, attrs := range d.open {
-		for _, a := range attrs {
-			switch {
-			case a.Name.Space == "xmlns":
-				ns[a.Name.Local] = a.Value
-			case a.Name.Space == "" && a.Name.Local == "xmlns":
-				ns[""] = a.Value
-			}
+func withDeclarations(parent map[string]string, attrs []xml.Attr) map[string]string {
+	var scope map[string]string
+	for _, a := range attrs {
+		var prefix string
+		switch {
+		case a.Name.Space == "xmlns":
+			prefix = a.Name.Local
+		case a.Name.Space == "" && a.Name.Local == "xmlns":
+			prefix = ""
+		default:
+			continue
 		}
+		if scope == nil {
+			scope = make(map[string]string, len(parent)+1)
+			maps.Copy(scope, parent)
+		}
+		scope[prefix] = a.Value
 	}
-	return ns
+	if scope == nil {
+		return parent
+	}
+	return scope
 }

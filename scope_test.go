@@ -117,3 +117,34 @@ func assertScope(t *testing.T, got, want map[string]string) {
 		t.Errorf("scope = %v, want %v", got, want)
 	}
 }
+
+type scribbler struct{}
+
+func (scribbler) UnmarshalXMLScope(d *xml.Decoder, start xml.StartElement, scope map[string]string) error {
+	scope["a"] = "urn:changed"
+	scope["new"] = "urn:new"
+	return d.Skip()
+}
+
+func TestScopeUnmarshalerOwnsItsScope(t *testing.T) {
+	type doc struct {
+		XMLName xml.Name   `xml:"doc"`
+		First   *scribbler `xml:"a:first"`
+		Second  *scoped    `xml:"a:second"`
+		Third   *scoped    `xml:"plain"`
+	}
+	data := `<doc xmlns:a="urn:a"><a:first/><a:second/></doc>`
+	var d doc
+	if err := xmlctx.Unmarshal([]byte(data), &d, xmlctx.WithNamespaces(map[string]string{"a": "urn:a"})); err != nil {
+		t.Fatal(err)
+	}
+	assertScope(t, d.Second.Scope, map[string]string{"a": "urn:a"})
+
+	var e doc
+	if err := xmlctx.Unmarshal([]byte(`<doc><plain/></doc>`), &e); err != nil {
+		t.Fatal(err)
+	}
+	if e.Third.Scope == nil || len(e.Third.Scope) != 0 {
+		t.Errorf("scope = %#v, want an empty map", e.Third.Scope)
+	}
+}
