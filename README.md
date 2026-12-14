@@ -3,13 +3,13 @@
 [![Go Reference](https://pkg.go.dev/badge/github.com/invopop/xmlctx.svg)](https://pkg.go.dev/github.com/invopop/xmlctx)
 [![codecov](https://codecov.io/github/invopop/xmlctx/graph/badge.svg?token=2VC031QTFC)](https://codecov.io/github/invopop/xmlctx)
 
-Namespace-aware XML decoder for Go.
+Namespace-aware XML decoder and encoder for Go.
 
 The standard `encoding/xml` package can't properly match struct tags like `xml:"ns1:profile"` because it resolves namespace prefixes to full URIs. This means identical XML documents with different prefixes won't decode correctly.
 
 `xmlctx` fixes this by letting you map struct tag prefixes to namespace URIs, then matching elements based on URI instead of prefix name.
 
-**Note:** This library is for decoding/unmarshaling XML only. For marshaling structs to XML, use the standard `encoding/xml` package.
+The same map encodes: `Marshal` and `MarshalIndent` write it as the root element's namespace declarations.
 
 ## Installation
 
@@ -78,6 +78,39 @@ decoder := xmlctx.NewDecoder(
 err := decoder.Decode(&user)
 ```
 
+## Encoding
+
+`Marshal` and `MarshalIndent` encode as `encoding/xml` does, then declare the `WithNamespaces` map on the root element. One map serves both directions, and the struct needs no `xmlns` fields:
+
+```go
+var ns = map[string]string{
+    "":     "http://example.com/user",
+    "addr": "http://example.com/address",
+}
+
+type Person struct {
+    XMLName xml.Name `xml:"person"`
+    Name    string   `xml:"name"`
+    City    string   `xml:"addr:city"`
+}
+
+err := xmlctx.Unmarshal(data, &person, xmlctx.WithNamespaces(ns))
+out, err := xmlctx.MarshalIndent(person, "", "  ", xmlctx.WithNamespaces(ns))
+```
+
+```xml
+<person xmlns="http://example.com/user" xmlns:addr="http://example.com/address">
+  <name>Jane Smith</name>
+  <addr:city>San Francisco</addr:city>
+</person>
+```
+
+- The map's declarations come first on the root: the default namespace, then the prefixes in byte order, as canonical XML orders them.
+- The map decides the root's declarations. A declaration the struct writes on the root for a prefix the map covers is dropped, so `xmlns` fields filled by decoding and the `xmlns` that `encoding/xml` writes for the root's `XMLName.Space` are never repeated or left empty.
+- Other attributes, and all elements below the root, are written as `encoding/xml` writes them. An untagged `XMLName` below the root that decoding filled is still declared on its element.
+- The value must encode to one element. Prefixes and namespaces are written as given, so they must be valid XML names and non-empty, as struct tags must be.
+- Only `WithNamespaces` applies to encoding.
+
 ## What's supported
 
 - Namespace URI matching instead of prefix matching
@@ -104,7 +137,7 @@ See the [`examples/`](examples/) directory for complete, runnable programs:
 
 - **basic** - Basic usage with namespace-aware structs
 - **different-prefixes** - Same struct decodes XML with different prefixes
-- **roundtrip** - Marshal and unmarshal with the same struct
+- **roundtrip** - Encode and decode with the same struct and the same namespace map
 
 Run them with:
 ```bash

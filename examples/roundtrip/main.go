@@ -8,50 +8,45 @@ import (
 	"github.com/invopop/xmlctx"
 )
 
+// namespaces maps the prefixes of the struct tags to their URIs. The same
+// map decodes and encodes, so the struct has no fields for declarations.
+var namespaces = map[string]string{
+	"":     "http://example.com/user",
+	"addr": "http://example.com/address",
+}
+
+// Person uses the addr prefix in its tags.
+type Person struct {
+	XMLName xml.Name `xml:"person"`
+	Name    string   `xml:"name"`
+	Email   string   `xml:"email"`
+	City    string   `xml:"addr:city"`
+	Country string   `xml:"addr:country"`
+}
+
 func main() {
-	// Demonstrates marshaling and unmarshaling with the same struct
-	type Person struct {
-		XMLName xml.Name `xml:"person"`
-		Xmlns   string   `xml:"xmlns,attr"`
-		XmlnsA  string   `xml:"xmlns:addr,attr"`
-		Name    string   `xml:"name"`
-		Email   string   `xml:"email"`
-		City    string   `xml:"addr:city"`
-		Country string   `xml:"addr:country"`
-	}
+	// A document that uses its own prefix, a, for the address namespace.
+	src := `<person xmlns="http://example.com/user" xmlns:a="http://example.com/address">
+  <name>Jane Smith</name>
+  <email>jane@example.com</email>
+  <a:city>San Francisco</a:city>
+  <a:country>USA</a:country>
+</person>`
 
-	// Create and marshal a Person
-	person := Person{
-		Xmlns:   "http://example.com/user",
-		XmlnsA:  "http://example.com/address",
-		Name:    "Jane Smith",
-		Email:   "jane@example.com",
-		City:    "San Francisco",
-		Country: "USA",
-	}
-
-	xmlData, err := xml.MarshalIndent(person, "", "  ")
-	if err != nil {
+	var person Person
+	if err := xmlctx.Unmarshal([]byte(src), &person, xmlctx.WithNamespaces(namespaces)); err != nil {
 		log.Fatal(err)
 	}
 
-	fmt.Println("Marshaled XML:")
-	fmt.Println(xml.Header + string(xmlData))
+	out, err := xmlctx.MarshalIndent(person, "", "  ", xmlctx.WithNamespaces(namespaces))
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println(xml.Header + string(out))
 
-	// Unmarshal back using xmlctx
 	var decoded Person
-	err = xmlctx.Unmarshal(xmlData, &decoded,
-		xmlctx.WithNamespaces(map[string]string{
-			"":     "http://example.com/user",
-			"addr": "http://example.com/address",
-		}),
-	)
-	if err != nil {
+	if err := xmlctx.Unmarshal(out, &decoded, xmlctx.WithNamespaces(namespaces)); err != nil {
 		log.Fatal(err)
 	}
-
-	fmt.Printf("\nDecoded:\n")
-	fmt.Printf("Name: %s\n", decoded.Name)
-	fmt.Printf("City: %s\n", decoded.City)
-	fmt.Printf("\nRound-trip successful! Same struct works for both marshal and unmarshal.\n")
+	fmt.Printf("\nDecoded again: %s, %s\n", decoded.Name, decoded.City)
 }
