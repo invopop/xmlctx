@@ -2,6 +2,7 @@ package xmlctx_test
 
 import (
 	"encoding/xml"
+	"maps"
 	"testing"
 
 	"github.com/invopop/xmlctx"
@@ -82,16 +83,37 @@ func TestScopeUnmarshaler(t *testing.T) {
 	assertScope(t, doc.Other.Scope, map[string]string{"": "urn:root", "a": "urn:a", "b": "urn:b", "x": "urn:x1"})
 }
 
+// both implements ScopeUnmarshaler and xml.Unmarshaler, and records which
+// one the decoder called.
+type both struct {
+	Called string
+}
+
+func (b *both) UnmarshalXMLScope(d *xml.Decoder, _ xml.StartElement, _ map[string]string) error {
+	b.Called = "UnmarshalXMLScope"
+	return d.Skip()
+}
+
+func (b *both) UnmarshalXML(d *xml.Decoder, _ xml.StartElement) error {
+	b.Called = "UnmarshalXML"
+	return d.Skip()
+}
+
+func TestScopeUnmarshalerBeforeUnmarshaler(t *testing.T) {
+	var doc struct {
+		Item both `xml:"item"`
+	}
+	if err := xmlctx.Unmarshal([]byte(`<doc><item/></doc>`), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Item.Called != "UnmarshalXMLScope" {
+		t.Errorf("called %s, want UnmarshalXMLScope", doc.Item.Called)
+	}
+}
+
 func assertScope(t *testing.T, got, want map[string]string) {
 	t.Helper()
-	if len(got) != len(want) {
+	if !maps.Equal(got, want) {
 		t.Errorf("scope = %v, want %v", got, want)
-		return
-	}
-	for p, uri := range want {
-		if got[p] != uri {
-			t.Errorf("scope = %v, want %v", got, want)
-			return
-		}
 	}
 }

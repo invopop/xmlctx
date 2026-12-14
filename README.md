@@ -113,7 +113,7 @@ func (c *Content) UnmarshalXMLScope(d *xml.Decoder, start xml.StartElement, scop
 }
 ```
 
-The map is the caller's to keep or change. A type that implements both interfaces gets `UnmarshalXMLScope` from this decoder and `UnmarshalXML` from `encoding/xml`.
+The map is yours to keep or change: the decoder builds a new one for each call. A type that implements both interfaces gets `UnmarshalXMLScope` from this decoder and `UnmarshalXML` from `encoding/xml`.
 
 ## Examples
 

@@ -58,7 +58,9 @@ type ScopeUnmarshaler interface {
 	// UnmarshalXMLScope decodes the element as UnmarshalXML does. The scope
 	// maps each prefix declared on the element or an ancestor to its
 	// namespace, with "" for the default namespace. A declaration on an inner
-	// element replaces one of the same prefix on an outer element.
+	// element replaces one of the same prefix on an outer element. The
+	// Decoder builds a new map for each call, which the method may keep or
+	// change.
 	UnmarshalXMLScope(d *xml.Decoder, start xml.StartElement, scope map[string]string) error
 }
 
