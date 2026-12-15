@@ -9,8 +9,9 @@
 // The decoder then matches XML elements based on their namespace URI, regardless
 // of what prefix is used in the actual XML document.
 //
-// Note: This package is for decoding/unmarshaling XML only. For marshaling
-// structs to XML, use the standard encoding/xml package.
+// Marshal and MarshalIndent encode with the same map: they write it as the
+// root element's namespace declarations, so a struct needs no fields to hold
+// them.
 //
 // Example usage:
 //
