@@ -207,25 +207,30 @@ func TestScopeCopiedOnlyWhereRead(t *testing.T) {
 	})
 }
 
-// TestScopeSizedToFit checks that 8 prefixes in scope cost no more than 7 (one map group).
+// TestScopeSizedToFit checks that 8 prefixes in scope cost no more than 7 (one map group),
+// also when the element redeclares one of them.
 func TestScopeSizedToFit(t *testing.T) {
-	doc := func(prefixes int) string {
-		var b strings.Builder
-		b.WriteString(`<doc xmlns:a="urn:a"`)
-		for i := 1; i < prefixes; i++ {
-			fmt.Fprintf(&b, ` xmlns:p%d="urn:p"`, i)
-		}
-		fmt.Fprintf(&b, `>%s</doc>`, strings.Repeat(`<a:s/>`, 20))
-		return b.String()
-	}
 	newV := func() any {
 		return new(struct {
 			S []skipper `xml:"a:s"`
 		})
 	}
-	got := decodeAllocs(t, doc(8), newV) - decodeAllocs(t, doc(7), newV)
-	if want := parseAllocs(doc(8)) - parseAllocs(doc(7)); got > want {
-		t.Errorf("8 prefixes took %v more allocations than 7, want at most %v for parsing the extra one", got, want)
+	for name, elem := range map[string]string{"declares nothing": `<a:s/>`, "redeclares a": `<a:s xmlns:a="urn:a"/>`} {
+		t.Run(name, func(t *testing.T) {
+			doc := func(prefixes int) string {
+				var b strings.Builder
+				b.WriteString(`<doc xmlns:a="urn:a"`)
+				for i := 1; i < prefixes; i++ {
+					fmt.Fprintf(&b, ` xmlns:p%d="urn:p"`, i)
+				}
+				fmt.Fprintf(&b, `>%s</doc>`, strings.Repeat(elem, 20))
+				return b.String()
+			}
+			got := decodeAllocs(t, doc(8), newV) - decodeAllocs(t, doc(7), newV)
+			if want := parseAllocs(doc(8)) - parseAllocs(doc(7)); got > want {
+				t.Errorf("8 prefixes took %v more allocations than 7, want at most %v for parsing the extra one", got, want)
+			}
+		})
 	}
 }
 

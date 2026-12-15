@@ -33,7 +33,6 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
-	"maps"
 	"reflect"
 	"strconv"
 	"strings"
@@ -151,7 +150,7 @@ func (d *Decoder) decodeElement(decoder *xml.Decoder, v reflect.Value, start xml
 	// xml.Decoder has already resolved start.Name.Space to the full URI
 	// start.Name.Local contains the local name without prefix
 
-	// Check if the type implements xml.Unmarshaler
+	// Check if the type implements ScopeUnmarshaler or xml.Unmarshaler
 	if v.CanAddr() {
 		pv := v.Addr()
 		if pv.CanInterface() {
@@ -1035,11 +1034,16 @@ func newScope(parent map[string]string, attrs []xml.Attr) map[string]string {
 			}
 		}
 	}
+	// Declarations first: a full 8-entry map grows even when a key is overwritten.
 	scope := make(map[string]string, n)
-	maps.Copy(scope, parent)
 	for _, a := range attrs {
 		if prefix, ok := declaredPrefix(a); ok {
 			scope[prefix] = a.Value
+		}
+	}
+	for prefix, ns := range parent {
+		if _, ok := scope[prefix]; !ok {
+			scope[prefix] = ns
 		}
 	}
 	return scope
