@@ -2,6 +2,7 @@ package xmlctx_test
 
 import (
 	"encoding/xml"
+	"fmt"
 	"maps"
 	"strings"
 	"testing"
@@ -84,8 +85,7 @@ func TestScopeUnmarshaler(t *testing.T) {
 	assertScope(t, doc.Other.Scope, map[string]string{"": "urn:root", "a": "urn:a", "b": "urn:b", "x": "urn:x1"})
 }
 
-// both implements ScopeUnmarshaler and xml.Unmarshaler, and records which
-// one the decoder called.
+// both implements both interfaces and records which one was called.
 type both struct {
 	Called string
 }
@@ -126,40 +126,40 @@ func (*skipper) UnmarshalXMLScope(d *xml.Decoder, _ xml.StartElement, _ map[stri
 	return d.Skip()
 }
 
-// TestScopeCopiedOnlyWhereRead checks that a namespace declaration makes the
-// decoder copy the scope only for a value that reads it: a struct, whose
-// fields get it, or a ScopeUnmarshaler, which gets one map whether or not its
-// element declares anything. It counts the allocations a document takes with
-// a declaration on each repeated element, less those without, and less what
-// encoding/xml takes to parse the declarations.
+var allocsNS = xmlctx.WithNamespaces(map[string]string{"a": "urn:a"})
+
+// decodeAllocs reports the allocations that decoding data into newV() takes.
+func decodeAllocs(t *testing.T, data string, newV func() any) float64 {
+	t.Helper()
+	return testing.AllocsPerRun(10, func() {
+		if err := xmlctx.Unmarshal([]byte(data), newV(), allocsNS); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+// parseAllocs reports the allocations that encoding/xml takes to read data.
+func parseAllocs(data string) float64 {
+	return testing.AllocsPerRun(10, func() {
+		d := xml.NewDecoder(strings.NewReader(data))
+		for {
+			if _, err := d.Token(); err != nil {
+				return
+			}
+		}
+	})
+}
+
+// TestScopeCopiedOnlyWhereRead checks that only a struct copies the scope for a declaration.
 func TestScopeCopiedOnlyWhereRead(t *testing.T) {
-	const n = 20
-	ns := xmlctx.WithNamespaces(map[string]string{"a": "urn:a"})
 	doc := func(elem string) string {
-		return `<doc xmlns:a="urn:a">` + strings.Repeat(elem, n) + `</doc>`
+		return `<doc xmlns:a="urn:a">` + strings.Repeat(elem, 20) + `</doc>`
 	}
 	decoded := func(plain, declared string, newV func() any) float64 {
-		run := func(data string) float64 {
-			return testing.AllocsPerRun(10, func() {
-				if err := xmlctx.Unmarshal([]byte(data), newV(), ns); err != nil {
-					t.Fatal(err)
-				}
-			})
-		}
-		return run(doc(declared)) - run(doc(plain))
+		return decodeAllocs(t, doc(declared), newV) - decodeAllocs(t, doc(plain), newV)
 	}
 	parsed := func(plain, declared string) float64 {
-		run := func(data string) float64 {
-			return testing.AllocsPerRun(10, func() {
-				d := xml.NewDecoder(strings.NewReader(data))
-				for {
-					if _, err := d.Token(); err != nil {
-						return
-					}
-				}
-			})
-		}
-		return run(doc(declared)) - run(doc(plain))
+		return parseAllocs(doc(declared)) - parseAllocs(doc(plain))
 	}
 
 	t.Run("string", func(t *testing.T) {
@@ -205,6 +205,28 @@ func TestScopeCopiedOnlyWhereRead(t *testing.T) {
 			t.Errorf("declarations took %v more allocations behind a pointer, %v without", pointers, values)
 		}
 	})
+}
+
+// TestScopeSizedToFit checks that 8 prefixes in scope cost no more than 7 (one map group).
+func TestScopeSizedToFit(t *testing.T) {
+	doc := func(prefixes int) string {
+		var b strings.Builder
+		b.WriteString(`<doc xmlns:a="urn:a"`)
+		for i := 1; i < prefixes; i++ {
+			fmt.Fprintf(&b, ` xmlns:p%d="urn:p"`, i)
+		}
+		fmt.Fprintf(&b, `>%s</doc>`, strings.Repeat(`<a:s/>`, 20))
+		return b.String()
+	}
+	newV := func() any {
+		return new(struct {
+			S []skipper `xml:"a:s"`
+		})
+	}
+	got := decodeAllocs(t, doc(8), newV) - decodeAllocs(t, doc(7), newV)
+	if want := parseAllocs(doc(8)) - parseAllocs(doc(7)); got > want {
+		t.Errorf("8 prefixes took %v more allocations than 7, want at most %v for parsing the extra one", got, want)
+	}
 }
 
 type scribbler struct{}
